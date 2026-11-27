@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix='yeney-protocol-') as folder:
             path.write_text(f'{serial} {ms} r\n'); time.sleep(.02); lms.timer()
             assert not any(p.get('event')=='STMd' for p in lms.packets), lms.packets
         path.write_text('5 10001 r\n'); done = lms.wait('STMd')
-        assert done['jiffies'] > start['jiffies'], (start, done)
+        assert (done['jiffies'] - start['jiffies']) % (1 << 32) >= 2, (start, done)
         assert len([p for p in lms.packets if p.get('event')=='STMd']) == 1
         assert len([p for p in lms.packets if p['op']=='HELO']) == 1
         print('PASS remote queue STMd: fully produced 30 s item held until remaining <20 s; speaker STMs first, one HELO, one STMd')
@@ -54,12 +54,13 @@ with tempfile.TemporaryDirectory(prefix='yeney-cached-protocol-') as folder:
         path.write_text('1 0 r\n');lms.wait('STMs');lms.wait('STMd')
         lms.strm('q');lms.wait('STMf');lms.strm('s',cached_source,rate=8000)
         ack=lms.wait('STMc');path.write_text('2 0 c\n');start=lms.wait('STMs');done=lms.wait('STMd')
-        assert ack['jiffies']<=start['jiffies']<done['jiffies'],(ack,start,done)
+        assert ack['jiffies'] <= start['jiffies'], (ack, start)
+        assert (done['jiffies'] - start['jiffies']) % (1 << 32) >= 2, (start, done)
         assert sum(p.get('event')=='STMc' for p in lms.packets)==2
         assert sum(p.get('event')=='STMs' for p in lms.packets)==2
         assert sum(p.get('event')=='STMe' for p in lms.packets)==2 # HTTP handshake, retained PCM
         assert sum(p['op']=='HELO' for p in lms.packets)==1
-        print('PASS cached LMS run: STMc before fresh confirmed STMs, STMd next round, same retained PCM, HTTP response handshake, no decoder/HELO or stop echo')
+        print('PASS cached LMS run: STMc before fresh confirmed STMs, STMd after the start deadline, same retained PCM, HTTP response handshake, no decoder/HELO or stop echo')
     finally:
         proc.send_signal(signal.SIGTERM);proc.wait(3);lms.close();source.close();cached_source.close();log.close()
     assert path.with_suffix('.log').read_text().splitlines().count('TRACK')==1

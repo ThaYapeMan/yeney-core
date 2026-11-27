@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -52,7 +53,22 @@ struct AudibleState {
 // flush discards in-flight output; callbacks must return promptly. Format describes
 // the source PCM; write always receives normalized 32-bit stereo frames.
 class Sink {
+    std::shared_ptr<const std::function<void()>> progressCallback;
+
 public:
+    virtual void setProgressCallback(const std::function<void()> &callback) {
+        std::atomic_store(&progressCallback, std::make_shared<const std::function<void()>>(callback));
+    }
+    // Call after publishing asynchronous playback state or freeing output space.
+    void notifyProgress() const {
+        if (auto callback = std::atomic_load(&progressCallback); callback && *callback)
+            (*callback)();
+    }
+    // For sinks whose observable clock advances without a thread notification.
+    // Zero means that all asynchronous changes are signalled.
+    virtual unsigned clockPollMs() const { return 0; }
+    // A clocked legacy sink can also expose capacity through that clock.
+    virtual bool signalsOutputSpace() const { return true; }
     virtual ~Sink() = default;
     // Queue-only capability. HTTP reads and decode progress never imply audible start.
     // Optional room mode handoff; zero leaves all existing sink behavior intact.

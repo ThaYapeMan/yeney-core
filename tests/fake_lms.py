@@ -45,11 +45,12 @@ def pcm(rate=44100, bits=16, seconds=.2, channels=2, big=False):
 
 
 class HTTP:
-    def __init__(self, body, delay=0, first=None, hold=False, extra_headers=b''):
+    def __init__(self, body, delay=0, first=None, hold=False, extra_headers=b'', release=None):
         self.socket = listener()
         self.port = self.socket.getsockname()[1]
         self.body, self.delay, self.first, self.hold = body, delay, first, hold
         self.extra_headers = extra_headers
+        self.release = release
         self.request = None
         self.errors = []
         self.done = threading.Event()
@@ -72,7 +73,12 @@ class HTTP:
                 conn.sendall(part)
             if self.first is not None:
                 conn.sendall(self.body[:self.first])
-                if self.done.wait(self.delay):
+                if self.release is None:
+                    self.done.wait(self.delay)
+                else:
+                    if not self.release.wait(10):
+                        raise AssertionError('HTTP body was never released')
+                if self.done.is_set():
                     return
                 body = self.body[self.first:]
             else:
@@ -92,6 +98,8 @@ class HTTP:
 
     def close(self):
         self.done.set()
+        if self.release is not None:
+            self.release.set()
         self.socket.close()
         self.thread.join(1)
         if self.errors:

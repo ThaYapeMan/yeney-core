@@ -34,8 +34,14 @@ class Converted : public Decoder {
     void emit(const Frame *p, size_t n) {
         while (n && !cancel) {
             std::unique_lock<std::mutex> lock(mutex);
-            changed.wait_for(lock, std::chrono::milliseconds(2), [&] { return cancel || output.free(); });
+            changed.wait(lock, [&] { return cancel || output.free(); });
+            if (cancel)
+                return;
+            const bool wasEmpty = !output.size();
             const auto accepted = output.push(p, n);
+            lock.unlock();
+            if (wasEmpty && config.notifyProgress)
+                config.notifyProgress();
             p += accepted;
             n -= accepted;
         }
@@ -94,6 +100,8 @@ class Converted : public Decoder {
                     convertedFormat.bits = 32;
                 haveFormat = true;
             }
+            if (config.notifyProgress)
+                config.notifyProgress();
             if (fir && config.flacLog)
                 config.flacLog("decimation source=" + std::to_string(source.rate) + " target=" +
                                std::to_string(target) + " factor=" + std::to_string(fir->factor()) +
@@ -153,6 +161,8 @@ class Converted : public Decoder {
                             tail->final =
                                 !config.expectSuccessor || !countPromise || received <= fir->delayFrames();
                             waiting = !tail->final;
+                            if (waiting && config.notifyProgress)
+                                config.notifyProgress();
                         }
                     }
                 }
@@ -193,8 +203,12 @@ class Converted : public Decoder {
             std::lock_guard<std::mutex> lock(mutex);
             failure = e.what();
         }
-        std::lock_guard<std::mutex> lock(mutex);
-        finished = true;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            finished = true;
+        }
+        if (config.notifyProgress)
+            config.notifyProgress();
     }
 
 public:
@@ -202,7 +216,10 @@ public:
         worker = std::thread([this] { run(); });
     }
     ~Converted() override {
-        cancel = true;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            cancel = true;
+        }
         changed.notify_all();
         worker.join();
     }

@@ -29,7 +29,6 @@ struct QueueTrackState {
     TrackDescriptor descriptor;
     bool described = false, itemEnded = false, startReported = false, doneReported = false, failed = false;
     uint32_t decodedAt = 0, audibleAt = 0, clockOriginMs = 0;
-    uint64_t startRound = 0;
 };
 // Internal policy hooks. Sink capability is queried at the original call sites,
 // never cached: a room generation handoff can select a different sink at runtime.
@@ -50,7 +49,9 @@ private:
     Bytes lastStart, receivedStart;
     bool selectionPending = false, resumedAcknowledged = false, receivedAcknowledged = false;
     bool cachedConnectionPending = false;
-    uint64_t nextStartCredits = 0, round = 0;
+    uint64_t nextStartCredits = 0;
+    mutable std::optional<uint32_t> deadline;
+    void checkAt(uint32_t) const;
     uint64_t occurrence = 0, transitionOverlap = 0;
     std::string transitionReason = "gapless";
     std::shared_ptr<Track> lastItem;
@@ -106,7 +107,7 @@ public:
     bool waitSuccessor(const Track &) const;
     void outputEnded(const std::shared_ptr<Track> &);
     bool mayDrain() const;
-    void beginRun();
-    void pollGeneration();
+    void beginRound() { deadline.reset(); }
+    std::optional<uint32_t> nextDeadline() const { return deadline; }
 };
 } // namespace yeney::detail

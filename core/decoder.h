@@ -14,6 +14,8 @@
 namespace yeney {
 struct DecimationChain;
 struct DecoderConfig {
+    // Called by a worker when input room, output, format or completion becomes available.
+    std::function<void()> notifyProgress;
     uint32_t convertToRate = 0; // opt-in native hi-res conversion, never ordinary stream rooms
     std::shared_ptr<DecimationChain> conversion;
     bool gaplessSource = false, expectSuccessor = false;

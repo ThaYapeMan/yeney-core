@@ -125,7 +125,7 @@ locally after host readiness/selection; it never asks LMS for another start.
 The default callback is false and ordinary stream sinks retain their wire path.
 
 Queue status reporting follows LMS's separate Started and StreamingComplete
-states. `startRound` fences STMd to a later event-loop round than STMs. Managed
+states. STMd is eligible two monotonic milliseconds after STMs. Managed
 remote sources additionally wait for speaker-frame remaining time below
 `Config::queueNextDelayMs` (20 seconds), after decode completion. The bridge
 classifies sources with `queueRemoteSource`; default sinks do not use this gate.
@@ -137,7 +137,7 @@ the subsequent source rather than using an incorrect partial-audio STMn.
 Cached selections acknowledge a new LMS run with STMc and an actual nonblocking
 HTTP/RESP handshake, discarding the encoded body without opening a decoder or
 allocating another PCM occurrence. Speaker evidence remains gated until RESP;
-STMs then precedes STMd by one event-loop round. `takeQueueCachedStart()` defaults
+The same monotonic STMs deadline applies to STMd. `takeQueueCachedStart()` defaults
 to false. `deferQueueStart` lets managed mode readiness retain a received start
 before any stream output, then resume it once through `takeQueueStart()`.
 Autostart-zero `u` releases PCM production without inventing STMr or audibility.
@@ -149,8 +149,7 @@ All new callbacks/options are inert for normal stream and SHM sinks.
 
 The bridge now uses an LMS-driven relay instead of a mode handoff controller.
 `QueueMode::modeGeneration` and generation-change producer reset/readiness
-notification have been removed. `beginRun` is an inert compatibility hook and
-`pollGeneration` only advances the STMs/STMd ordering round. Public Sink
+notification have been removed. Public Sink
 `playbackGeneration`/`playbackReady` defaults remain source-compatible but are
 not consumed. The generation-only speaker test is parked at `queue-full-v1`;
 all rendering, audible-state, refetch and protocol tests remain.

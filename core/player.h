@@ -53,6 +53,11 @@ struct Config {
     // Optional host codec selection; defaults to makeDecoder.
     std::function<std::unique_ptr<Decoder>(const DecoderConfig &)> decoderFactory;
 };
+struct LoopStats {
+    uint64_t rounds = 0, productiveRounds = 0, timedWaitsWithWork = 0;
+    uint64_t socketWakeups = 0, workerWakeups = 0, deadlines = 0, interruptions = 0;
+};
+
 class Player {
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -63,6 +68,12 @@ public:
     // Network operations, discovery, and backoff never block shutdown.
     // Sink callbacks and the optional logger must also remain nonblocking.
     void run(const std::atomic_bool &stop);
+    // Arm shutdown notification before run(). After setting the stop flag,
+    // notify this descriptor. It is owned by the Player.
+    int armStopNotification();
+    static void notify(int descriptor) noexcept;
+    // Read after run() returns, or on the player's own callback thread.
+    LoopStats loopStats() const;
     // Thread-safe; coalesced to at most one extra STMt per 50 ms.
     void requestStatus();
 };

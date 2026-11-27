@@ -13,7 +13,17 @@
 #include <fstream>
 #include <iostream>
 std::atomic_bool stopped{false};
-extern "C" void signalStop(int) { stopped.store(true); }
+static volatile std::sig_atomic_t stopDescriptor = -1;
+extern "C" void signalStop(int) {
+    stopped.store(true);
+    yeney::Player::notify(stopDescriptor);
+}
+static void printLoopStats(const yeney::Player &player, uint32_t stamp) {
+    auto stats = player.loopStats();
+    std::cout << "loop " << stamp << ' ' << stats.rounds << ' ' << stats.productiveRounds << ' '
+              << stats.timedWaitsWithWork << ' ' << stats.socketWakeups << ' ' << stats.workerWakeups << ' '
+              << stats.deadlines << ' ' << stats.interruptions << std::endl;
+}
 class RecordingSink : public yeney::Sink {
     std::ofstream pcm_, events_;
     uint64_t frames_ = 0;
@@ -149,6 +159,12 @@ public:
     uint64_t startedFrames() const override {
         return mode_ == "overrun" && Clock::now() < blockedUntil_ ? pendingBoundary_ : frames_;
     }
+    unsigned clockPollMs() const override {
+        if (!delivery_.empty() || mode_ == "overrun" || mode_ == "blocked")
+            return 2;
+        return 0;
+    }
+    bool signalsOutputSpace() const override { return mode_ != "blocked"; }
     bool paced() const override {
         return mode_ != "delayed" && mode_ != "staged" && mode_ != "queue" && mode_ != "overrun" &&
                mode_ != "queue";
@@ -170,9 +186,15 @@ int main(int argc, char **argv) {
             cfg.smartSameAlbum = [](uint64_t, uint64_t) { return true; };
         cfg.outputFrames = 96000;
         cfg.log = [](const std::string &s) { std::cout << s << std::endl; };
-        if (std::getenv("YENEY_TEST_OBSERVER"))
-            cfg.observeCommand = [](const yeney::Command &c) {
-                std::cout << "observe " << c.letter << ' ' << c.value << ' ' << c.playing << std::endl;
+        yeney::Player *loop = nullptr;
+        const bool observeLoop = std::getenv("YENEY_TEST_LOOP") != nullptr;
+        const bool observeCommands = std::getenv("YENEY_TEST_OBSERVER") != nullptr;
+        if (observeLoop || observeCommands)
+            cfg.observeCommand = [&](const yeney::Command &c) {
+                if (observeCommands)
+                    std::cout << "observe " << c.letter << ' ' << c.value << ' ' << c.playing << std::endl;
+                if (observeLoop && c.letter == 't')
+                    printLoopStats(*loop, c.value);
             };
         const bool observeFactory = std::getenv("YENEY_TEST_OBSERVER");
         const bool provenPcm = std::getenv("YENEY_TEST_PCM_ORIGIN");
@@ -191,7 +213,12 @@ int main(int argc, char **argv) {
         std::signal(SIGINT, signalStop);
         std::signal(SIGTERM, signalStop);
         yeney::Player player(std::move(cfg), sink);
+        loop = &player;
+        stopDescriptor = player.armStopNotification();
         player.run(stopped);
+        stopDescriptor = -1;
+        if (observeLoop)
+            printLoopStats(player, 0);
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';
         return 1;

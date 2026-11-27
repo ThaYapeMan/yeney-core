@@ -122,6 +122,7 @@ public:
     void volume(uint32_t, uint32_t) override {}
     void power(bool) override {}
     bool paced() const override { return false; }
+    unsigned clockPollMs() const override { return 2; } // The fixture reads a state file.
 };
 int main(int argc, char **argv) {
     if (argc != 3 && argc != 4)

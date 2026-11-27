@@ -15,7 +15,11 @@
 #include <stdexcept>
 std::atomic_bool stopped{false};
 static_assert(std::atomic_bool::is_always_lock_free, "signal flag must be lock free");
-extern "C" void stopPlayer(int) { stopped.store(true); }
+static volatile std::sig_atomic_t stopDescriptor = -1;
+extern "C" void stopPlayer(int) {
+    stopped.store(true);
+    yeney::Player::notify(stopDescriptor);
+}
 int runPlayer(int argc, char **argv, void (*configure)(yeney::Config &)) {
     try {
         yeney::Config cfg;
@@ -112,10 +116,12 @@ int runPlayer(int argc, char **argv, void (*configure)(yeney::Config &)) {
             else if (level)
                 std::cout << s << std::endl;
         };
+        yeney::Player player(std::move(cfg), *sink);
+        stopDescriptor = player.armStopNotification();
         std::signal(SIGINT, stopPlayer);
         std::signal(SIGTERM, stopPlayer);
-        yeney::Player player(std::move(cfg), *sink);
         player.run(stopped);
+        stopDescriptor = -1;
         if (auto wav = dynamic_cast<yeney::WavSink *>(sink.get()))
             wav->close();
         return 0;

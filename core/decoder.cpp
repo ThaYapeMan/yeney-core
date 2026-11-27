@@ -78,6 +78,8 @@ protected:
                 done_ = true;
             }
             cv_.notify_all();
+            if (cfg.notifyProgress)
+                cfg.notifyProgress();
         });
     }
     void packetFrames(unsigned n) { sourceLength_.packetFrames(n); }
@@ -95,9 +97,12 @@ protected:
         cv_.wait(lock, [&] { return cancel_ || eof_ || bytes_.size(); });
         if (cancel_)
             throw Cancelled{};
+        const bool wasFull = !bytes_.free();
         size_t count = bytes_.pop(p, n);
         lock.unlock();
         cv_.notify_all();
+        if (wasFull && count && cfg.notifyProgress)
+            cfg.notifyProgress();
         return count;
     }
     bool exact(uint8_t *p, size_t n, bool allowEnd = false) {
@@ -121,12 +126,18 @@ protected:
     void setFormat(Format f) {
         if (!f.rate || f.rate > cfg.maxRate || f.channels < 1 || f.channels > 2)
             throw std::runtime_error("unsupported rate or more than 2 channels");
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (haveFormat_ &&
-            (f.rate != format_.rate || f.channels != format_.channels || f.bits != format_.bits))
-            throw std::runtime_error("format changes within a track are unsupported");
-        format_ = f;
-        haveFormat_ = true;
+        bool first;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (haveFormat_ &&
+                (f.rate != format_.rate || f.channels != format_.channels || f.bits != format_.bits))
+                throw std::runtime_error("format changes within a track are unsupported");
+            first = !haveFormat_;
+            format_ = f;
+            haveFormat_ = true;
+        }
+        if (first && cfg.notifyProgress)
+            cfg.notifyProgress();
     }
     void setExactFrames(uint64_t n) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -139,7 +150,11 @@ protected:
         cv_.wait(lock, [&] { return cancel_ || frames_.free(); });
         if (cancel_)
             throw Cancelled{};
+        const bool wasEmpty = !frames_.size();
         frames_.push(&f, 1);
+        lock.unlock();
+        if (wasEmpty && cfg.notifyProgress)
+            cfg.notifyProgress();
     }
 
 public:

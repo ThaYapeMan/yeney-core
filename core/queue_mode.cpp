@@ -47,6 +47,10 @@ void QueueMode::itemEnd(const std::shared_ptr<Track> &t, uint64_t next, uint64_t
     t->end = p.submitted;
     sink.resolvedItemBoundary({t->descriptor.occurrence, next, p.submitted, overlapFrames, reason});
 }
+void QueueMode::checkAt(uint32_t time) const {
+    if (!deadline || due(*deadline, time))
+        deadline = time;
+}
 void QueueMode::reportDecoded(Track &t) {
     const bool lookahead = t.decoder && t.decoder->needsSuccessor();
     if ((!t.decoded && !lookahead) || t.failed || t.doneReported ||
@@ -61,8 +65,13 @@ void QueueMode::reportDecoded(Track &t) {
             if (sink.audibleFrames() < t.first + total)
                 return;
         }
-        if (round <= t.startRound)
-            return; // put STMs on the wire one event-loop round before STMd
+        // Preserve the separation between announcing an audible run and
+        // granting LMS successor credit, even during continuous production.
+        constexpr uint32_t startFenceMs = 2;
+        if (!due(jiffies(), t.audibleAt + startFenceMs)) {
+            checkAt(t.audibleAt + startFenceMs);
+            return;
+        }
         if (sink.speakerDriven() && cfg.queueRemoteSource && cfg.queueRemoteSource(t.descriptor.occurrence)) {
             const auto total = sink.committedItemFrames(t.descriptor.occurrence).value_or(t.produced);
             const auto audible = sink.audibleFrames();
@@ -98,8 +107,13 @@ bool QueueMode::waitSuccessor(const Track &t) const {
     const auto position = sink.audibleFrames();
     const auto end = t.first + t.produced;
     const auto remaining = end > position ? end - position : 0;
-    return !t.startReported ||
-           (remaining > std::max<uint64_t>(1, t.format.rate / 10) && !due(jiffies(), successorDeadline(t)));
+    if (!t.startReported)
+        return true;
+    const auto time = successorDeadline(t);
+    if (remaining <= std::max<uint64_t>(1, t.format.rate / 10) || due(jiffies(), time))
+        return false;
+    checkAt(time);
+    return true;
 }
 bool QueueMode::audibleEvents() {
     auto &p = state;
@@ -141,7 +155,6 @@ bool QueueMode::audibleEvents() {
             stat("STMs");
             sink.coreEvent("STMs", signal.occurrence, signal.frame);
             p.audible->startReported = true;
-            p.audible->startRound = round;
             p.audible->audibleAt = jiffies();
             reportDecoded(*p.audible);
             continue;
@@ -160,7 +173,6 @@ bool QueueMode::audibleEvents() {
         stat("STMs");
         sink.coreEvent("STMs", signal.occurrence, signal.frame);
         p.audible->startReported = true;
-        p.audible->startRound = round;
         p.audible->audibleAt = jiffies();
         reportDecoded(*p.audible);
     }
@@ -437,8 +449,7 @@ void QueueMode::afterBoundary(const std::shared_ptr<Track> &t) {
     }
 }
 bool QueueMode::waitOverlapHeader(const Track &old, const Track &next) const {
-    return sink.decodeAhead() && !next.described && old.transition == 1 &&
-           !due(jiffies(), successorDeadline(old));
+    return !next.described && old.transition == 1 && waitOverlapPcm(old);
 }
 bool QueueMode::sameAlbum(const Track &old, const Track &next) const {
     return sink.decodeAhead() && cfg.smartSameAlbum &&
@@ -452,7 +463,13 @@ void QueueMode::transitionRejected(const Track &old, const Track &next, bool sma
                                                                  : "envelope-only";
 }
 bool QueueMode::waitOverlapPcm(const Track &old) const {
-    return sink.decodeAhead() && !due(jiffies(), successorDeadline(old));
+    if (!sink.decodeAhead())
+        return false;
+    const auto time = successorDeadline(old);
+    if (due(jiffies(), time))
+        return false;
+    checkAt(time);
+    return true;
 }
 void QueueMode::insufficientIncoming() {
     if (sink.decodeAhead())
@@ -484,6 +501,4 @@ bool QueueMode::mayDrain() const {
     auto &p = state;
     return !sink.speakerDriven() && (!sink.decodeAhead() || !p.fetching->failed);
 }
-void QueueMode::beginRun() {}
-void QueueMode::pollGeneration() { ++round; }
 } // namespace yeney::detail

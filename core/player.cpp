@@ -27,6 +27,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <stdexcept>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -40,6 +41,19 @@ struct Socket {
         if (fd >= 0)
             ::close(fd);
         fd = next;
+    }
+};
+struct Notification {
+    Socket socket;
+    Notification() {
+        socket.reset(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+        if (socket.fd < 0)
+            throw std::runtime_error("eventfd");
+    }
+    void drain() const {
+        uint64_t value;
+        while (::read(socket.fd, &value, sizeof(value)) < 0 && errno == EINTR) {
+        }
     }
 };
 bool writable(int fd) {
@@ -104,6 +118,17 @@ struct Player::Impl {
     std::shared_ptr<DecimationChain> conversion = std::make_shared<DecimationChain>();
     Sink &sink;
     Socket control, http, discovery;
+    std::shared_ptr<Notification> notification = std::make_shared<Notification>();
+    bool notifiedStop = false;
+    bool progressed = false, outputBlocked = false;
+    std::shared_ptr<std::atomic_bool> sinkProgress = std::make_shared<std::atomic_bool>(false);
+    LoopStats stats;
+    std::function<void()> notifier() const {
+        return [weak = std::weak_ptr<Notification>(notification)] {
+            if (const auto wakeup = weak.lock())
+                Player::notify(wakeup->socket.fd);
+        };
+    }
     sockaddr_in server{};
     struct Resolution {
         std::atomic_bool ready{false};
@@ -139,6 +164,8 @@ struct Player::Impl {
     uint32_t lastTick = 0, lastStat = 0, nextConnect = 0, connectDeadline = 0, httpDeadline = 0,
              nextDiscovery = 0;
     unsigned backoff = 100;
+    static constexpr uint32_t pacedOutputMs = 2;
+    uint32_t nextPacedOutput = 0;
     QueueMode queue;
     explicit Impl(Config c, Sink &s)
         : cfg(std::move(c)), sink(s), input(cfg.streamBytes),
@@ -153,6 +180,10 @@ struct Player::Impl {
             throw std::invalid_argument("buffer size outside supported range");
         queue.validate();
         submitted = sink.audibleFrames();
+        sink.setProgressCallback([changed = sinkProgress, signal = notifier()] {
+            changed->store(true);
+            signal();
+        });
     }
     void log(const std::string &s) {
         if (cfg.log)
@@ -202,6 +233,7 @@ struct Player::Impl {
         request.clear();
     }
     void clear(bool stop) {
+        outputBlocked = false;
         submittedSinceFlush = false;
         stopStream();
         fetching.reset();
@@ -235,6 +267,7 @@ struct Player::Impl {
         overlap = {};
     }
     void flushStreaming() {
+        outputBlocked = false;
         submittedSinceFlush = false;
         stopStream();
         cancelOverlap();
@@ -347,13 +380,14 @@ struct Player::Impl {
                         auto port = cfg.port;
                         // A detached resolver owns only its result. Neither player
                         // shutdown nor a server switch waits for system DNS timeouts.
-                        std::thread([result, host, port] {
+                        std::thread([result, host, port, signal = notifier()] {
                             try {
                                 result->addr = address(host, port);
                             } catch (const std::exception &e) {
                                 result->error = e.what();
                             }
                             result->ready.store(true, std::memory_order_release);
+                            signal();
                         }).detach();
                         return;
                     }
@@ -445,6 +479,7 @@ struct Player::Impl {
         if (c.convertToRate && !c.flacLog)
             c.flacLog = [this](const auto &line) { log(line); };
         c.earlyMediaCap = cfg.earlyMediaBytes;
+        c.notifyProgress = notifier();
         t.decoder = cfg.decoderFactory ? cfg.decoderFactory(c) : makeDecoder(c);
         if (!t.decoder)
             throw std::runtime_error("decoder factory returned no decoder");
@@ -499,6 +534,7 @@ struct Player::Impl {
                 credit = 0;
                 if (!paused) {
                     wake = 0;
+                    outputBlocked = false;
                     sink.resume();
                 }
                 stat("STMr");
@@ -703,6 +739,7 @@ struct Player::Impl {
                 failStream("HTTP read", 2);
             return;
         }
+        progressed = true;
         size_t offset = 0;
         if (!haveHeaders) {
             // Consume bytewise so the remaining body never exceeds available ring space.
@@ -769,6 +806,7 @@ struct Player::Impl {
             const auto room = outputCapacity() - queued;
             auto count = old->decoder->take(frames, std::min(size_t(1024), room));
             old->output.insert(old->output.end(), frames, frames + count);
+            progressed |= count != 0;
             old->produced += count;
             queued += count;
             if (!old->decoder->error().empty())
@@ -776,7 +814,11 @@ struct Player::Impl {
             if (old->decoder->done()) {
                 old->decoded = true;
                 queue.decoded(*old);
+                progressed = true;
+                break;
             }
+            if (count)
+                break;
         }
     }
     void decode() {
@@ -797,7 +839,11 @@ struct Player::Impl {
             size_t n = std::min(input.size(), sizeof(bytes));
             for (size_t i = 0; i < n; ++i)
                 bytes[i] = input.at(i);
-            input.discard(t.decoder->feed(bytes, n));
+            if (n) {
+                const auto fed = t.decoder->feed(bytes, n);
+                progressed |= fed != 0;
+                input.discard(fed);
+            }
             if (t.eof && !input.size() && !t.decoderFinished) {
                 t.decoder->finish();
                 t.decoderFinished = true;
@@ -827,6 +873,7 @@ struct Player::Impl {
             if (count && !t.produced && sink.decodeAhead() && cfg.log)
                 cfg.log("queue decode occurrence=" + std::to_string(t.descriptor.occurrence) +
                         " first audio");
+            progressed |= count != 0;
             t.produced += count;
             t.output.insert(t.output.end(), frames, frames + count);
             queued += count;
@@ -840,6 +887,7 @@ struct Player::Impl {
                 if (!userPaused && !wake) {
                     playing = true;
                     paused = false;
+                    outputBlocked = false;
                     sink.resume();
                 }
                 t.autostart = -1;
@@ -944,6 +992,7 @@ struct Player::Impl {
         if (paused && wake && due(now, wake)) {
             paused = false;
             wake = 0;
+            outputBlocked = false;
             sink.resume();
             credit = 0;
         }
@@ -952,10 +1001,15 @@ struct Player::Impl {
             audibleEvents();
             return;
         }
-        if (sink.paced())
+        const bool paced = sink.paced();
+        const bool outputDue = !paced || due(now, nextPacedOutput);
+        if (paced) {
             credit = std::min(credit + double(delta) / 1000, 0.020);
+            if (outputDue && queued)
+                nextPacedOutput = now + pacedOutputMs;
+        }
         size_t iterations = 0;
-        while (!output.empty() && ++iterations <= 16) {
+        while (outputDue && !outputBlocked && !output.empty() && ++iterations <= 16) {
             auto t = output.front();
             if (t->output.empty()) {
                 if (t->decoded) {
@@ -963,6 +1017,7 @@ struct Player::Impl {
                         break;
                     queue.outputEnded(t);
                     output.pop_front();
+                    progressed = true;
                     continue;
                 }
                 break;
@@ -978,6 +1033,7 @@ struct Player::Impl {
                 skip -= n;
                 t->skipped += n;
                 t->played += n;
+                progressed = true;
                 continue;
             }
             if (sink.paced())
@@ -1044,13 +1100,20 @@ struct Player::Impl {
                 }
             }
             submitted += accepted;
-            if (accepted)
+            if (accepted) {
+                // A paced write has spent this output deadline. Check for
+                // immediately runnable audio only if it also freed decode room.
+                if (!paced || (fetching && !fetching->decoded))
+                    progressed = true;
                 submittedSinceFlush = true;
+            }
             if (sink.paced())
                 credit -= double(accepted) / t->format.rate;
             audibleEvents();
-            if (!accepted)
+            if (!accepted) {
+                outputBlocked = sink.signalsOutputSpace();
                 break;
+            }
             underrun = false;
         }
         audibleEvents();
@@ -1075,12 +1138,86 @@ struct Player::Impl {
             lastStat = now;
         }
     }
+    int waitTimeout(uint32_t now) const {
+        // Legacy clients pass only a flag. Clients with a notified stop need
+        // only socket, output and protocol deadlines.
+        int timeout = notifiedStop ? -1 : 100;
+        auto check = [&](uint32_t time) {
+            const int left = due(now, time) ? 0 : int(time - now);
+            timeout = timeout < 0 ? left : std::min(timeout, left);
+        };
+        if (cfg.server.empty()) {
+            check(nextDiscovery);
+        } else if (control.fd < 0) {
+            if (!resolution || resolution->ready.load(std::memory_order_acquire))
+                check(nextConnect);
+        } else if (controlConnecting) {
+            check(connectDeadline);
+        } else {
+            if (backoff != 100)
+                check(connectDeadline);
+            if (httpConnecting)
+                check(httpDeadline);
+            if (paused && wake)
+                check(wake);
+            if (statusRequested.load())
+                check(nextRequestedStat);
+            if (playing && !paused && power) {
+                check(lastStat + 1000);
+                if (sink.paced() && !outputBlocked && (queued || !boundaries.empty()))
+                    check(queued ? nextPacedOutput : lastTick + pacedOutputMs);
+            }
+            if (const auto clock = sink.clockPollMs())
+                check(lastTick + clock);
+            if (const auto deadline = queue.nextDeadline())
+                check(*deadline);
+        }
+        return timeout;
+    }
+    void waitForWork(int timeout) {
+        const short httpEvents = httpConnecting || !request.empty() ? POLLOUT
+                                 : (!haveHeaders || input.free())   ? POLLIN
+                                                                    : 0;
+        std::array<pollfd, 4> pollers{{
+            {control.fd, short(POLLIN | (controlConnecting || !outbound.empty() ? POLLOUT : 0)), 0},
+            {httpEvents ? http.fd : -1, httpEvents, 0},
+            {discovery.fd, POLLIN, 0},
+            {notification->socket.fd, POLLIN, 0},
+        }};
+        if (timeout && progressed)
+            ++stats.timedWaitsWithWork;
+        const auto result = ::poll(pollers.data(), pollers.size(), timeout);
+        if (result < 0) {
+            if (errno != EINTR)
+                throw std::runtime_error("player poll");
+            ++stats.interruptions;
+        } else if (result == 0) {
+            ++stats.deadlines;
+        } else {
+            if (pollers.back().revents)
+                ++stats.workerWakeups;
+            if (std::any_of(pollers.begin(), std::prev(pollers.end()),
+                            [](const pollfd &entry) { return entry.revents != 0; }))
+                ++stats.socketWakeups;
+        }
+    }
     void run(const std::atomic_bool &stop) {
         lastTick = lastStat = jiffies();
-        nextConnect = nextDiscovery = nextRequestedStat = lastTick;
-        queue.beginRun();
-        while (!stop.load()) {
-            queue.pollGeneration();
+        nextConnect = nextDiscovery = nextRequestedStat = nextPacedOutput = lastTick;
+        stats = {};
+        for (;;) {
+            notification->drain();
+            if (stop.load())
+                break;
+            if (sinkProgress->exchange(false))
+                outputBlocked = false;
+            progressed = false;
+            ++stats.rounds;
+            queue.beginRound();
+            // Check control between production rounds: one 8,192-byte HTTP
+            // read and decoder feed, one 1,024-frame take from the current
+            // decoder and one from a converted tail, and at most sixteen
+            // 256-frame output offers.
             uint32_t now = jiffies();
             controlStep(now);
             if (sink.takePlaybackReset())
@@ -1098,8 +1235,11 @@ struct Player::Impl {
                     nextRequestedStat = now + 50;
                 }
             }
-            pollfd p{control.fd, POLLIN, 0};
-            ::poll(&p, control.fd >= 0 ? 1 : 0, 2);
+            if (progressed) {
+                ++stats.productiveRounds;
+                continue;
+            }
+            waitForWork(waitTimeout(jiffies()));
         }
         clear(true);
         control.reset();
@@ -1108,6 +1248,23 @@ struct Player::Impl {
 };
 Player::Player(Config c, Sink &s) : impl_(std::make_unique<Impl>(std::move(c), s)) {}
 Player::~Player() = default;
-void Player::requestStatus() { impl_->statusRequested.store(true); }
+int Player::armStopNotification() {
+    impl_->notifiedStop = true;
+    return impl_->notification->socket.fd;
+}
+void Player::notify(int descriptor) noexcept {
+    if (descriptor < 0)
+        return;
+    const int savedErrno = errno;
+    const uint64_t value = 1;
+    while (::write(descriptor, &value, sizeof(value)) < 0 && errno == EINTR) {
+    }
+    errno = savedErrno;
+}
+LoopStats Player::loopStats() const { return impl_->stats; }
+void Player::requestStatus() {
+    if (!impl_->statusRequested.exchange(true))
+        notify(impl_->notification->socket.fd);
+}
 void Player::run(const std::atomic_bool &stop) { impl_->run(stop); }
 } // namespace yeney
