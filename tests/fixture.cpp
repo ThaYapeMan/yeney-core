@@ -170,6 +170,28 @@ public:
                mode_ != "queue";
     }
 };
+class IndependentDecoder final : public yeney::Decoder {
+    size_t remaining_ = 8000;
+
+public:
+    bool hasIndependentEncodedSource() const override { return true; }
+    size_t feed(const uint8_t *, size_t n) override { return n; }
+    void finish() override {}
+    size_t take(yeney::Frame *frames, size_t n) override {
+        n = std::min(n, remaining_);
+        std::fill_n(frames, n, yeney::Frame{});
+        remaining_ -= n;
+        return n;
+    }
+    bool format(yeney::Format &f) const override {
+        f = {8000, 16, 2, false};
+        return true;
+    }
+    bool done() const override { return !remaining_; }
+    std::string error() const override { return {}; }
+    size_t inputBuffered() const override { return 0; }
+    size_t outputBuffered() const override { return remaining_; }
+};
 int main(int argc, char **argv) {
     if (argc != 4 && argc != 5)
         return 2;
@@ -206,6 +228,10 @@ int main(int argc, char **argv) {
                 if (provenPcm && c.codec == 'p')
                     c.pcmSourceStart = [] { return std::optional<uint64_t>(0); };
                 return yeney::makeDecoder(c);
+            };
+        if (std::getenv("YENEY_TEST_NATIVE_EOF"))
+            cfg.decoderFactory = [](const yeney::DecoderConfig &) {
+                return std::make_unique<IndependentDecoder>();
             };
         cfg.startOnSubmit =
             argc == 5 && (std::string(argv[4]) == "staged" || std::string(argv[4]) == "overrun");

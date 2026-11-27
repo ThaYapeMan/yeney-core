@@ -28,6 +28,11 @@ The STMd fence uses two monotonic milliseconds after STMs, independent of
 production speed. Socket and worker notifications can wake the player before
 any pending deadline.
 
+A native decoder can finish before the original SlimProto HTTP body. The
+player drains that body and writes DSCO before sealing the item. The conversion
+wrapper retains this input property. Rows with a validated frame count can
+still be published during production.
+
 A sink backed by an independently advancing clock may expose a clock sampling
 interval for that clock. Asynchronous sinks should signal state changes
 through `notifyProgress()`. Signal handlers can arm shutdown notification

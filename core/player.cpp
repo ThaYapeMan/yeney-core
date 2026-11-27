@@ -878,7 +878,12 @@ struct Player::Impl {
             t.output.insert(t.output.end(), frames, frames + count);
             queued += count;
             size_t target = std::min(cfg.outputFrames, size_t(t.outputThreshold) * t.format.rate / 10);
-            bool complete = queue.decodeComplete(t, error);
+            // The native source may finish before the SlimProto HTTP body.
+            // Keep draining that body and send DSCO before sealing the item
+            // or reporting completion to LMS.
+            const bool streamClosed =
+                !t.decoder->hasIndependentEncodedSource() || (t.eof && outbound.empty());
+            const bool complete = queue.decodeComplete(t, error) && streamClosed;
             if (t.autostart == 0 && (t.output.size() >= target || complete)) {
                 stat("STMl");
                 t.autostart = -1;

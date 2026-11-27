@@ -225,6 +225,7 @@ public:
     }
     size_t feed(const uint8_t *p, size_t n) override { return raw->feed(p, n); }
     void finish() override { raw->finish(); }
+    bool hasIndependentEncodedSource() const override { return raw->hasIndependentEncodedSource(); }
     size_t take(Frame *p, size_t n) override {
         std::lock_guard<std::mutex> lock(mutex);
         auto count = output.pop(p, n);

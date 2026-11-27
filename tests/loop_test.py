@@ -85,3 +85,17 @@ with patch.dict(os.environ, {'YENEY_TEST_LOOP': '1'}):
         assert checkpoint(session, 105).productive > 0
         print(f'PASS control during production: answer received_at_bytes={answer["received"]} '
               f'whole_track_bytes={len(pcm)}')
+
+with patch.dict(os.environ, {'YENEY_TEST_NATIVE_EOF': '1'}), Session(mode='queue') as session:
+    release = Event()
+    source = session.source(bytes(8000 * 4), first=8192, release=release)
+    session.lms.strm('s', source, rate=8000)
+    session.lms.wait('STMs')
+    assert not any(line.startswith('decode-complete ')
+                   for line in session.base.with_suffix('.events').read_text().splitlines())
+    release.set()
+    session.lms.wait('STMd')
+    order = [p.get('event', p['op']) for p in session.lms.packets]
+    assert order.index('DSCO') < order.index('STMd'), order
+    assert len(session.data()) == 8000 * 8
+    print('PASS native decoder: held LMS body delays sealing; DSCO precedes STMd; 8000 frames')

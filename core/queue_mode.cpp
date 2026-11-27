@@ -56,6 +56,8 @@ void QueueMode::reportDecoded(Track &t) {
     if ((!t.decoded && !lookahead) || t.failed || t.doneReported ||
         (sink.decodeAhead() && (!t.startReported || selectionPending)))
         return;
+    if (!t.eof && t.decoder && t.decoder->hasIndependentEncodedSource())
+        return;
     if (sink.decodeAhead()) {
         if (!(lookahead ? sink.queuePrefixProduced(t.descriptor.occurrence, t.produced)
                         : sink.queueItemProduced(t.descriptor.occurrence)))
