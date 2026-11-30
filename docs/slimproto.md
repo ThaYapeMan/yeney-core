@@ -244,8 +244,9 @@ player's codec precision without introducing host-specific code into core.
   while awaiting the renderer's next audible-start or stop confirmation.
   A converted row can have its playable prefix in the renderer item while
   its decoder expects successor samples for the filter tail. The decoder's
-  successor state and the sink's produced-prefix check identify that case
-  even before the STMd fence expires.
+  successor state and the sink's produced-prefix check confirm that case
+  before the STMd fence expires. Retain that confirmation through filter-tail
+  submission because the decoder can stop waiting before the sink sees the tail.
   An audible row still waiting for its own audio uses the sink emptiness check and the
   existing once-per-episode latch. Check playing and pause state after reading
   the renderer events because those events can end or pause playback.

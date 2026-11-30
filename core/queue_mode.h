@@ -28,6 +28,7 @@ struct PlaybackBuffer {
 struct QueueTrackState {
     TrackDescriptor descriptor;
     bool described = false, itemEnded = false, startReported = false, doneReported = false, failed = false;
+    bool rendererPrefixReady = false;
     uint32_t decodedAt = 0, audibleAt = 0, clockOriginMs = 0;
 };
 // Internal policy hooks. Sink capability is queried at the original call sites,

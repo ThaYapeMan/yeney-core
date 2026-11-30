@@ -62,6 +62,8 @@ void QueueMode::reportDecoded(Track &t) {
         if (!(lookahead ? sink.queuePrefixProduced(t.descriptor.occurrence, t.produced)
                         : sink.queueItemProduced(t.descriptor.occurrence)))
             return;
+        if (lookahead)
+            t.rendererPrefixReady = true;
         if (sink.queueEndRequiresPlayed(t.descriptor.occurrence)) {
             const auto total = sink.committedItemFrames(t.descriptor.occurrence).value_or(t.produced);
             if (sink.audibleFrames() < t.first + total)
@@ -509,8 +511,7 @@ bool QueueMode::awaitingRendererEnd() const {
         return true;
     // Conversion can leave only the filter tail waiting for the successor.
     // The already-produced prefix belongs to the sounding row before STMd.
-    return row.decoder && row.decoder->needsSuccessor() &&
-           sink.queuePrefixProduced(row.descriptor.occurrence, row.produced);
+    return row.rendererPrefixReady;
 }
 bool QueueMode::mayDrain() const {
     auto &p = state;
