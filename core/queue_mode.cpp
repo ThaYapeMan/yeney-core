@@ -499,6 +499,19 @@ void QueueMode::outputEnded(const std::shared_ptr<Track> &t) {
                         : "successor-deadline");
     }
 }
+bool QueueMode::awaitingRendererEnd() const {
+    const auto &p = state;
+    if (!p.audible || !sink.decodeAhead() || !sink.speakerDriven())
+        return false;
+    const auto &row = *p.audible;
+    // A completed queue item remains available when LMS starts its successor.
+    if (p.audible != p.fetching && row.decoded && row.doneReported)
+        return true;
+    // Conversion can leave only the filter tail waiting for the successor.
+    // The already-produced prefix belongs to the sounding row before STMd.
+    return row.decoder && row.decoder->needsSuccessor() &&
+           sink.queuePrefixProduced(row.descriptor.occurrence, row.produced);
+}
 bool QueueMode::mayDrain() const {
     auto &p = state;
     return !sink.speakerDriven() && (!sink.decodeAhead() || !p.fetching->failed);

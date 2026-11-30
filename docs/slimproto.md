@@ -236,6 +236,19 @@ player's codec precision without introducing host-specific code into core.
   `Sink::outputEmpty` defaults to `drained`, retaining paced SHM behaviour.
   A remote sink may distinguish feeder completion from downstream starvation;
   Sonos must include encoded/HTTP/device audio through its audible position.
+- For speaker-driven queue playback, an audible row that has completed
+  decoding and received STMd already has a complete renderer item. The new
+  fetch has a different occurrence. Its readiness or its lack of PCM says
+  nothing about starvation of the sounding row, even when the sink's
+  core-coordinate cursor reaches the last submitted frame. Suppress STMo
+  while awaiting the renderer's next audible-start or stop confirmation.
+  A converted row can have its playable prefix in the renderer item while
+  its decoder expects successor samples for the filter tail. The decoder's
+  successor state and the sink's produced-prefix check identify that case
+  even before the STMd fence expires.
+  An audible row still waiting for its own audio uses the sink emptiness check and the
+  existing once-per-episode latch. Check playing and pause state after reading
+  the renderer events because those events can end or pause playback.
 - STMd remains decoder completion, allowing LMS to fetch a successor while
   buffered audio plays. Waiting for sink drain would break that contract.
 - STMu already requires decoder completion, no remaining output tracks, and

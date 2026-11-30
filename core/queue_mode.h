@@ -107,6 +107,7 @@ public:
     bool waitSuccessor(const Track &) const;
     void outputEnded(const std::shared_ptr<Track> &);
     bool mayDrain() const;
+    bool awaitingRendererEnd() const;
     void beginRound() { deadline.reset(); }
     std::optional<uint32_t> nextDeadline() const { return deadline; }
 };

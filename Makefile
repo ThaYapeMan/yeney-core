@@ -92,6 +92,7 @@ test: decimator-fixture mp3-origin-test test-shm-player pcm-origin-test test-spe
 	python3 tests/loop_test.py
 	python3 tests/loop_parity_test.py
 	python3 tests/queue_protocol_test.py
+	python3 tests/queue_underrun_test.py
 
 clean:
 	rm -f $(DEPS) $(addsuffix .tmp,$(DEPS)) build/flags build/flags.tmp

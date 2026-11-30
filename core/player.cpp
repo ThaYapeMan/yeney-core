@@ -1129,8 +1129,9 @@ struct Player::Impl {
             ended = true;
             playing = false;
             credit = 0;
-        } else if (queued == 0 && fetching && !fetching->decoded && fetching->ready && audible &&
-                   submitted > audible->first && !wake && sink.outputEmpty(submitted)) {
+        } else if (playing && !paused && queued == 0 && fetching && !fetching->decoded && fetching->ready &&
+                   audible && submitted > audible->first && !wake && !queue.awaitingRendererEnd() &&
+                   sink.outputEmpty(submitted)) {
             if (!underrun) {
                 sink.idle();
                 stat("STMo");
