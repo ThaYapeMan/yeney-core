@@ -62,6 +62,11 @@ void QueueMode::reportDecoded(Track &t) {
         if (!(lookahead ? sink.queuePrefixProduced(t.descriptor.occurrence, t.produced)
                         : sink.queueItemProduced(t.descriptor.occurrence)))
             return;
+        // For separate gapless conversion, let storage seal its own row before
+        // asking for the next stream. Explicit transitions use their existing gate.
+        if (!lookahead && !cfg.joinConvertedTracks && t.transition == 0 && t.decoder &&
+            t.decoder->processed() && !sink.queueItemSealed(t.descriptor.occurrence))
+            return;
         if (lookahead)
             t.rendererPrefixReady = true;
         if (sink.queueEndRequiresPlayed(t.descriptor.occurrence)) {

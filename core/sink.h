@@ -89,6 +89,8 @@ public:
     virtual std::optional<EncodedSpool> encodedSpool(uint64_t) { return std::nullopt; }
     virtual bool queueEndRequiresPlayed(uint64_t) const { return false; }
     virtual bool queueItemProduced(uint64_t) const { return true; }
+    // A host may finish writing an independent row asynchronously after receiving its PCM.
+    virtual bool queueItemSealed(uint64_t id) const { return queueItemProduced(id); }
     virtual bool takeQueueFailure() { return false; }
     virtual bool queueCommand(char, uint32_t) { return false; }
     // One-shot host authorization for an independent queue seek render. Only
