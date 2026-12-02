@@ -50,6 +50,8 @@ struct Config {
     // Network outputs can announce boundaries on submission while keeping
     // elapsed tied exclusively to the sink's audible coordinate.
     bool startOnSubmit = false;
+    // Hosts can opt out of sharing filter history and lookahead between tracks.
+    bool joinConvertedTracks = true;
     // Optional host codec selection; defaults to makeDecoder.
     std::function<std::unique_ptr<Decoder>(const DecoderConfig &)> decoderFactory;
 };

@@ -473,9 +473,11 @@ struct Player::Impl {
         c.endian = p[4];
         c.maxRate = sink.maxSampleRate();
         c.convertToRate = sink.conversionRate();
-        c.conversion = conversion;
-        c.gaplessSource = t.gapless && t.transition == 0;
-        c.expectSuccessor = sink.sourceMayContinue() && t.transition == 0;
+        if (cfg.joinConvertedTracks) {
+            c.conversion = conversion;
+            c.gaplessSource = t.gapless && t.transition == 0;
+            c.expectSuccessor = sink.sourceMayContinue() && t.transition == 0;
+        }
         if (c.convertToRate && !c.flacLog)
             c.flacLog = [this](const auto &line) { log(line); };
         c.earlyMediaCap = cfg.earlyMediaBytes;
