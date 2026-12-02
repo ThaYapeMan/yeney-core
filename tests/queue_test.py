@@ -72,6 +72,19 @@ class QueueTests(unittest.TestCase):
                 self.assertLess(a, b)
         print('PASS LMS song queue: playing equals audible across startup and five joins; two-ahead ceiling; STMr only on unpause')
 
+    def test_first_alac_descriptor_carries_exact_length(self):
+        import zlib
+        root = Path(__file__).resolve().parent / 'fixtures'
+        stream = (root / 'queue-alac-regular.m4a').read_bytes()
+        reference = zlib.decompress((root / 'alac-16-2.reference.zlib').read_bytes())
+        with patch.dict(os.environ, {'YENEY_TEST_HOLD_ALAC_FORMAT': '1'}), Session(mode='queue') as s:
+            SongQueue(s.lms, [(s.source(stream), dict(fmt='l'))])
+            s.lms.wait('STMu', timeout=6)
+            descriptions = [line for line in s.events() if line.startswith('descriptor ')]
+            print('ALAC descriptions while testing first format publication:', descriptions, flush=True)
+            self.assertEqual(descriptions, [f'descriptor 1 44100 {len(reference) // 8}'])
+            self.assertEqual(s.data(), reference)
+
     def test_alac_tail_seek_short_and_fact_e(self):
         root = Path(__file__).resolve().parent/'fixtures'
         import zlib

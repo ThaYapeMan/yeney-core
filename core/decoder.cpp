@@ -651,9 +651,9 @@ class AlacWorker : public Worker {
                     throw std::runtime_error("ALAC: more than 2 channels unsupported");
                 if (info.sourceStartKnown)
                     setSourceStart(info.sourceStart);
+                setExactFrames(info.trimEnd - info.trimBegin);
                 setFormat(info.format);
                 packetFrames(info.framesPerPacket);
-                setExactFrames(info.trimEnd - info.trimBegin);
                 if (apple.Init(info.cookie.data(), info.cookie.size()))
                     throw std::runtime_error("ALAC cookie initialization failed");
                 output.resize(size_t(info.framesPerPacket) * info.format.channels * 4);

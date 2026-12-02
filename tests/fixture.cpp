@@ -11,6 +11,7 @@
 #include <csignal>
 #include <deque>
 #include <fstream>
+#include <future>
 #include <iostream>
 std::atomic_bool stopped{false};
 static volatile std::sig_atomic_t stopDescriptor = -1;
@@ -43,10 +44,12 @@ class RecordingSink : public yeney::Sink {
     std::deque<yeney::AudibleStart> starts_;
     std::deque<uint64_t> described_;
     uint64_t describedLast_ = 0;
+    std::promise<void> *firstDescription_;
 
 public:
-    explicit RecordingSink(const std::string &path, std::string mode)
-        : pcm_(path + ".pcm", std::ios::binary), events_(path + ".events"), mode_(std::move(mode)) {}
+    explicit RecordingSink(const std::string &path, std::string mode, std::promise<void> *firstDescription)
+        : pcm_(path + ".pcm", std::ios::binary), events_(path + ".events"), mode_(std::move(mode)),
+          firstDescription_(firstDescription) {}
     bool decodeAhead() const override { return mode_ == "queue"; }
     void trackDescriptor(const yeney::TrackDescriptor &d) override {
         if (describedLast_ != d.occurrence) {
@@ -55,6 +58,10 @@ public:
         }
         events_ << "descriptor " << d.occurrence << ' ' << d.rate << ' '
                 << (d.sourceFrames ? std::to_string(*d.sourceFrames) : "unknown") << std::endl;
+        if (firstDescription_) {
+            firstDescription_->set_value();
+            firstDescription_ = nullptr;
+        }
     }
     void resolvedItemBoundary(const yeney::ItemBoundary &b) override {
         described_.erase(std::remove(described_.begin(), described_.end(), b.occurrence), described_.end());
@@ -233,9 +240,28 @@ int main(int argc, char **argv) {
             cfg.decoderFactory = [](const yeney::DecoderConfig &) {
                 return std::make_unique<IndependentDecoder>();
             };
+        const bool holdAlacFormat = std::getenv("YENEY_TEST_HOLD_ALAC_FORMAT");
+        std::promise<void> firstDescription;
+        if (holdAlacFormat) {
+            cfg.decoderFactory = [description =
+                                      firstDescription.get_future().share()](yeney::DecoderConfig c) {
+                c.notifyProgress = [notify = c.notifyProgress, description, first = true]() mutable {
+                    notify();
+                    // The single small ALAC fixture never fills the input ring.
+                    // Its first progress notification publishes the format.
+                    if (first) {
+                        first = false;
+                        if (description.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+                            throw std::runtime_error("first ALAC description did not arrive");
+                    }
+                };
+                return yeney::makeDecoder(c);
+            };
+        }
         cfg.startOnSubmit =
             argc == 5 && (std::string(argv[4]) == "staged" || std::string(argv[4]) == "overrun");
-        RecordingSink sink(argv[3], argc == 5 ? argv[4] : "normal");
+        RecordingSink sink(argv[3], argc == 5 ? argv[4] : "normal",
+                           holdAlacFormat ? &firstDescription : nullptr);
         std::signal(SIGINT, signalStop);
         std::signal(SIGTERM, signalStop);
         yeney::Player player(std::move(cfg), sink);
