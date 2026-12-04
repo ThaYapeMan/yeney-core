@@ -63,7 +63,13 @@ with tempfile.TemporaryDirectory(prefix='yeney-cached-protocol-') as folder:
         print('PASS cached LMS run: STMc before fresh confirmed STMs, STMd after the start deadline, same retained PCM, HTTP response handshake, no decoder/HELO or stop echo')
     finally:
         proc.send_signal(signal.SIGTERM);proc.wait(3);lms.close();source.close();cached_source.close();log.close()
-    assert path.with_suffix('.log').read_text().splitlines().count('TRACK')==1
+    lines = path.with_suffix('.log').read_text().splitlines()
+    assert lines.count('TRACK') == 1
+    readings = [packet['jiffies'] for packet in lms.packets if packet.get('event') == 'STMc']
+    connected = [line for line in lines if line.startswith('CONNECTED ')]
+    assert connected == [f'CONNECTED 1 {reading}' for reading in readings], (connected, readings)
+    assert len(set(readings)) == 2, readings
+    print('PASS connected readings: wire values reach the sink for fresh and cached occurrences')
 
 with tempfile.TemporaryDirectory(prefix='yeney-autostart-zero-') as folder:
     path=Path(folder)/'speaker';lms=LMS();source=HTTP(struct.pack('<hh',1,-1)*8000)

@@ -72,6 +72,9 @@ public:
         deferredPending = false;
         return pending;
     }
+    void streamConnected(uint64_t occurrence, uint32_t reading) override {
+        std::cout << "CONNECTED " << occurrence << ' ' << reading << std::endl;
+    }
     bool takeQueueCachedStart() override {
         bool pending = cachedPending;
         cachedPending = false;

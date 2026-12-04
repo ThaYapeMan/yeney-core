@@ -150,8 +150,10 @@ bool QueueMode::audibleEvents() {
             retained->second->first == signal.frame && retained->second->played) {
             if (p.audible == retained->second && !selectionPending)
                 continue;
-            if (selectionPending)
+            if (selectionPending) {
                 retained->second->doneReported = false;
+                bindConnected(signal.occurrence);
+            }
             selectionPending = false;
             p.playing = true;
             p.paused = p.ended = false;
@@ -247,6 +249,7 @@ void QueueMode::reset() {
     nextStartCredits = 0;
     selectionPending = cachedConnectionPending = false;
     resumedAcknowledged = receivedAcknowledged = false;
+    connectedReading.reset();
     retainedTracks.clear();
     faults.clear();
     lastItem.reset();
@@ -294,6 +297,7 @@ void QueueMode::receivedStartCommand(const Bytes &request) {
     if (sink.decodeAhead() || cfg.deferQueueStart) {
         receivedStart = request;
         receivedAcknowledged = false;
+        connectedReading.reset();
     }
 }
 Bytes QueueMode::takeStart() {
@@ -310,6 +314,10 @@ Bytes QueueMode::takeCachedStart() {
     return {};
 }
 bool QueueMode::resumedStartAck() { return std::exchange(resumedAcknowledged, false); }
+void QueueMode::bindConnected(uint64_t id) {
+    if (const auto reading = std::exchange(connectedReading, std::nullopt))
+        sink.streamConnected(id, *reading);
+}
 bool QueueMode::repeatedStart(const Bytes &request) {
     if (!sink.decodeAhead() || !sink.speakerDriven() || request.size() <= 28)
         return false;
@@ -351,7 +359,7 @@ bool QueueMode::remoteCommand(char c, uint32_t value) {
             // Cached audio still starts a new LMS streaming run. Acknowledge
             // its connection before a speaker STMs, without decoding it again.
             stat("STMf");
-            stat("STMc");
+            connectedReading = hooks.reportConnected();
             receivedAcknowledged = selectionPending = cachedConnectionPending = true;
         } else if (c == 'q' || c == 'f')
             stat("STMf");

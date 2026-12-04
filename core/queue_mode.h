@@ -43,6 +43,7 @@ public:
     struct Hooks {
         std::function<void(const std::string &)> log, stat;
         std::function<void()> reset;
+        std::function<uint32_t()> reportConnected;
     };
 
 private:
@@ -50,6 +51,7 @@ private:
     Bytes lastStart, receivedStart;
     bool selectionPending = false, resumedAcknowledged = false, receivedAcknowledged = false;
     bool cachedConnectionPending = false;
+    std::optional<uint32_t> connectedReading;
     uint64_t nextStartCredits = 0;
     mutable std::optional<uint32_t> deadline;
     void checkAt(uint32_t) const;
@@ -86,6 +88,7 @@ public:
     Bytes takeCachedStart();
     void cachedConnected() { cachedConnectionPending = false; }
     bool resumedStartAck();
+    void bindConnected(uint64_t occurrence);
     bool remoteCommand(char, uint32_t);
     bool flush();
     bool beforeStart();

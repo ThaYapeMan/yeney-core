@@ -76,6 +76,10 @@ public:
     virtual void playbackReady(uint64_t) {}
     virtual bool decodeAhead() const { return false; }
     virtual void trackDescriptor(const TrackDescriptor &) {}
+    virtual void streamConnected(uint64_t occurrence, uint32_t jiffies) {
+        (void)occurrence;
+        (void)jiffies;
+    }
     virtual void resolvedItemBoundary(const ItemBoundary &) {}
     virtual void coreEvent(const std::string &, uint64_t, uint64_t) {}
     virtual bool takeAudibleStart(AudibleStart &) { return false; }

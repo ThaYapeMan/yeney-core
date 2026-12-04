@@ -31,6 +31,7 @@
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
+#include <unordered_set>
 
 namespace yeney {
 namespace {
@@ -138,6 +139,7 @@ struct Player::Impl {
     std::shared_ptr<Resolution> resolution;
     ServerParser parser;
     Bytes outbound, request;
+    std::unordered_set<uint32_t> connectedReadings;
     EncodedInput input;
     Overlap overlap;
     size_t reservedWindow = 0;
@@ -173,7 +175,7 @@ struct Player::Impl {
                 {reservedWindow, overlap, output, boundaries, fetching, audible, queued, submitted, paused,
                  playing, userPaused, ended, wake, credit},
                 {[this](const auto &s) { log(s); }, [this](const auto &s) { stat(s); },
-                 [this] { clear(true); }}) {
+                 [this] { clear(true); }, [this] { return reportConnected(); }}) {
         if (cfg.streamBytes < 8 || cfg.outputFrames < 256 || cfg.streamBytes > UINT32_MAX ||
             cfg.outputFrames > UINT32_MAX / 8 - Decoder::outputCapacity ||
             cfg.transitionMaxFrames > (UINT32_MAX / 8 - cfg.outputFrames - Decoder::outputCapacity) / 2)
@@ -202,14 +204,15 @@ struct Player::Impl {
         return trackElapsedMs(sink.audibleFrames(), audible->first, audible->end, audible->skipped,
                               audible->format.rate);
     }
-    void stat(const std::string &event, uint32_t stamp = 0) {
+    uint32_t stat(const std::string &event, uint32_t stamp = 0,
+                  std::optional<uint32_t> reading = std::nullopt) {
         Status s;
         s.streamSize = input.capacity() + Decoder::inputCapacity;
         s.streamFull = input.size();
         if (fetching && fetching->decoder)
             s.streamFull += fetching->decoder->inputBuffered();
         s.received = received;
-        s.jiffies = jiffies();
+        s.jiffies = reading ? *reading : jiffies();
         s.outputSize = (outputCapacity() + Decoder::outputCapacity) * sizeof(Frame);
         s.outputFull = queued * sizeof(Frame);
         if (fetching && fetching->decoder)
@@ -224,6 +227,18 @@ struct Player::Impl {
         auto b = statusPacket(event, s, stamp);
         outbound.insert(outbound.end(), b.begin(), b.end());
         log(event + " jiffies=" + std::to_string(s.jiffies) + " elapsed_ms=" + std::to_string(s.elapsed));
+        return s.jiffies;
+    }
+    uint32_t reportConnected() {
+        using Clock = std::chrono::steady_clock;
+        using Milliseconds = std::chrono::milliseconds;
+        for (;;) {
+            const auto tick = std::chrono::time_point_cast<Milliseconds>(Clock::now());
+            const auto reading = uint32_t(tick.time_since_epoch().count());
+            if (connectedReadings.insert(reading).second)
+                return stat("STMc", 0, reading);
+            std::this_thread::sleep_until(tick + Milliseconds(1));
+        }
     }
     void stopStream() {
         http.reset();
@@ -301,6 +316,7 @@ struct Player::Impl {
         connectionObserved = false;
         resolution.reset();
         outbound.clear();
+        connectedReadings.clear();
         parser = ServerParser{};
         clear(true);
         nextConnect = jiffies() + backoff;
@@ -632,7 +648,9 @@ struct Player::Impl {
         output.push_back(fetching);
         // STMc must precede even decoder failure: LMS ignores status before it.
         if (!acknowledged)
-            stat("STMc");
+            sink.streamConnected(t.descriptor.occurrence, reportConnected());
+        else
+            queue.bindConnected(t.descriptor.occurrence);
         try {
             if (auto spool = sink.encodedSpool(t.descriptor.occurrence)) {
                 input.spool(spool->directory, spool->bytes, spool->allocate);
@@ -1251,6 +1269,7 @@ struct Player::Impl {
         }
         clear(true);
         control.reset();
+        connectedReadings.clear();
         log("shutdown");
     }
 };
