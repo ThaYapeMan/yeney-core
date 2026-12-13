@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 import zlib
-from fake_lms import Session
+from fake_lms import Session, play_icy
 
 ROOT = Path(__file__).resolve().parents[1]
 FFMPEG = shutil.which('ffmpeg')
@@ -475,6 +475,11 @@ class DecoderTests(unittest.TestCase):
                     self.assertEqual(s.data(), expected)
                 else:
                     self.assertEqual(len(s.data()), len(data) * 2)
+
+            with self.subTest(icy=codec), Session() as s:
+                play_icy(s, codec, data)
+                if expected is not None:
+                    self.assertEqual(s.data(), expected)
 
     def test_07_alac_20_32_and_channel_limit(self):
         # Independently authored ALAC escape packets: signed uncompressed sample

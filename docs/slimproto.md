@@ -80,8 +80,11 @@ A `strm` fixed payload is 24 bytes after its opcode. The request following it
 is sent byte-for-byte, without constructing or rewriting HTTP headers. The
 stream address is its supplied IPv4/port; zero IPv4 means the current LMS host.
 HTTP supports Content-Length or connection-close framing. Full response headers,
-including the terminating CRLF pair, go to RESP. Transfer encoding, TLS, and
-nonzero ICY metaint fail explicitly rather than being decoded as samples.
+including the terminating CRLF pair, go to RESP. Transfer encoding and TLS fail
+explicitly. A nonzero ICY interval in `cont` counts audio bytes between length
+bytes. The player strips the length and payload before decoding and sends each
+nonempty payload, including padding, to LMS as `META`. Only HTTP framing counts
+the inserted bytes. STAT and HELO report audio bytes.
 
 For each accepted start, ordering is:
 
@@ -95,7 +98,7 @@ For each accepted start, ordering is:
 6. Autostart 0 emits STMl after output readiness and waits for `u`; autostart 1
    starts after the output threshold (tenths of a second), or EOF. Autostart
    2/3 waits for `cont`, then becomes 0/1. Unknown codec `?` also waits for
-   `codc`; only PCM is accepted. `cont` metaint zero releases the gate.
+   `codc`; see the decoder contract above. `cont` releases the gate.
 7. STMs is emitted when `sink.audibleFrames()` first crosses the exact track
    boundary. Accepting/decoding frames alone cannot trigger it.
 8. HTTP completion sends DSCO reason zero. STMd follows consumption of all

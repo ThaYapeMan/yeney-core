@@ -76,7 +76,7 @@ class HTTP:
                 if self.release is None:
                     self.done.wait(self.delay)
                 else:
-                    if not self.release.wait(10):
+                    if not self.release.wait(22):
                         raise AssertionError('HTTP body was never released')
                 if self.done.is_set():
                     return
@@ -164,6 +164,8 @@ class LMS:
             assert length == 1 and body[0] in (0, 1, 2, 3, 4)
         elif opcode == 'RESP':
             assert body.startswith(b'HTTP/') and body.endswith(b'\r\n\r\n')
+        elif opcode == 'META':
+            assert 0 < length <= 4080 and length % 16 == 0
         elif opcode == 'SETD':
             assert body[0] == 0 and body[-1] == 0
         else:
@@ -359,6 +361,29 @@ class Session:
 
     def __exit__(self, *exc):
         self.close()
+
+
+def play_icy(s, codec, data):
+    interval = 211
+    titles = [b"StreamTitle='One';".ljust(32, b'\0'), b'',
+              b"StreamTitle='Two';".ljust(4080, b'\0')]
+    wire = bytearray()
+    sent = []
+    for pos in range(0, len(data), interval):
+        chunk = data[pos:pos + interval]
+        wire.extend(chunk)
+        if len(chunk) == interval:
+            block = titles[(pos // interval) % len(titles)]
+            wire.append(len(block) // 16)
+            wire.extend(block)
+            if block:
+                sent.append(block)
+    source = s.source(wire, extra_headers=b'icy-metaint: 211\r\n')
+    s.lms.strm('s', source, fmt=codec, autostart=3)
+    assert b'icy-metaint: 211' in s.lms.wait('RESP')['body']
+    s.lms.send('cont', struct.pack('!IB', interval, 0))
+    assert s.lms.wait('STMu')['received'] == len(data)
+    assert sent and [p['body'] for p in s.lms.packets if p['op'] == 'META'] == sent
 
 
 class ProtocolTests(unittest.TestCase):
@@ -848,14 +873,37 @@ class ProtocolTests(unittest.TestCase):
             self.assertIn('volume 65536 65536', s.events())
             self.assertIn('power 0', s.events())
 
-    def test_20_nonzero_metadata_rejected(self):
+    def test_20_icy(self):
         with Session() as s:
-            body, _ = pcm(seconds=.08)
-            s.lms.strm('s', s.source(body), autostart=3)
-            s.lms.wait('RESP')
-            s.lms.send('cont', struct.pack('!IB', 16000, 0))
-            s.lms.wait('STMn')
-            self.assertFalse(any(p.get('event') == 'STMs' for p in s.lms.packets))
+            body, expected = pcm(seconds=.2)
+            play_icy(s, 'p', body)
+            self.assertEqual(s.data(), expected)
+
+    def test_icy_truncated(self):
+        for body in (b'a', b'a\xff', b'a\xff' + b'x' * 4079):
+            with self.subTest(length=len(body)), Session() as s:
+                s.lms.strm('s', s.source(body, extra_headers=b'icy-metaint: 1\r\n'), autostart=3)
+                s.lms.wait('RESP')
+                s.lms.send('cont', struct.pack('!IB', 1, 0))
+                s.lms.wait('STMn')
+                self.assertEqual(s.lms.wait('DSCO')['body'], b'\x01')
+                self.assertFalse(any(p['op'] == 'META' for p in s.lms.packets))
+
+    def test_icy_stalled_block(self):
+        release = threading.Event()
+        with Session() as s:
+            try:
+                h = s.source(b'a\x01' + bytes(16), first=2, release=release,
+                             extra_headers=b'icy-metaint: 1\r\n')
+                s.lms.strm('s', h, autostart=3)
+                s.lms.wait('RESP')
+                s.lms.send('cont', struct.pack('!IB', 1, 0))
+                s.lms.wait('STMn', timeout=20)
+                self.assertEqual(s.lms.wait('DSCO')['body'], b'\x01')
+                s.log.flush()
+                self.assertIn('ICY metadata timeout', s.base.with_suffix('.log').read_text())
+            finally:
+                release.set()
 
     def test_21_app_max_rate(self):
         for sink in ['null', 'wav']:

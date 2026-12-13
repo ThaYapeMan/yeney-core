@@ -8,6 +8,7 @@
 #include "decimating_decoder.h"
 #include "decoder.h"
 #include "encoded_input.h"
+#include "icy.h"
 #include "play_clock.h"
 #include "playback_state.h"
 #include "transitions.h"
@@ -141,6 +142,8 @@ struct Player::Impl {
     Bytes outbound, request;
     std::unordered_set<uint32_t> connectedReadings;
     EncodedInput input;
+    Icy icy;
+    Bytes pendingBody;
     Overlap overlap;
     size_t reservedWindow = 0;
     size_t outputCapacity() const {
@@ -592,12 +595,13 @@ struct Player::Impl {
         } else if (op == "cont" && n >= 9 && fetching) {
             if (cachedRun)
                 return;
-            if (be32(b.data() + 4)) {
-                failStream("ICY metadata not supported for PCM");
-                return;
-            }
+            icy = Icy(be32(b.data() + 4));
             if (fetching->autostart >= 2)
                 fetching->autostart -= 2;
+            if (haveHeaders && http.fd >= 0 && !pendingBody.empty()) {
+                httpBody(pendingBody.data(), pendingBody.size());
+                pendingBody.clear();
+            }
         } else if (op == "codc" && n >= 9 && fetching) {
             if (cachedRun)
                 return;
@@ -629,6 +633,8 @@ struct Player::Impl {
         contentLength = std::numeric_limits<uint64_t>::max();
         headers.clear();
         haveHeaders = false;
+        icy = Icy();
+        pendingBody.clear();
         const bool acknowledged = queue.resumedStartAck();
         if (!acknowledged)
             stat("STMf");
@@ -689,6 +695,8 @@ struct Player::Impl {
         contentLength = std::numeric_limits<uint64_t>::max();
         headers.clear();
         haveHeaders = false;
+        icy = Icy();
+        pendingBody.clear();
         sockaddr_in addr = server;
         addr.sin_port = htons(be16(b.data() + 22));
         if (be32(b.data() + 24))
@@ -702,7 +710,12 @@ struct Player::Impl {
             failStream(e.what());
         }
     }
+    bool waitingForCont() const { return haveHeaders && !cachedRun && fetching && fetching->autostart >= 2; }
     void eof() {
+        if (icy.incomplete()) {
+            failStream("truncated ICY metadata");
+            return;
+        }
         http.reset();
         httpConnecting = false;
         if (fetching && !cachedRun)
@@ -710,7 +723,7 @@ struct Player::Impl {
         send("DSCO", Bytes{0});
     }
     void httpStep(uint32_t now) {
-        if (http.fd < 0)
+        if (http.fd < 0 || waitingForCont())
             return;
         if (httpConnecting) {
             if (due(now, httpDeadline)) {
@@ -757,6 +770,8 @@ struct Player::Impl {
         if (n < 0) {
             if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
                 failStream("HTTP read", 2);
+            else if (icy.incomplete() && due(now, httpDeadline))
+                failStream("ICY metadata timeout");
             return;
         }
         progressed = true;
@@ -799,22 +814,33 @@ struct Player::Impl {
             if (cachedRun)
                 queue.cachedConnected();
         }
-        size_t amount = std::min<uint64_t>(size_t(n) - offset, contentLength - bodyReceived);
+        httpBody(b + offset, size_t(n) - offset);
+    }
+    void httpBody(uint8_t *data, size_t size) {
+        size_t amount = std::min<uint64_t>(size, contentLength - bodyReceived);
+        // RESP and the start of the body may arrive in the same read.
+        if (waitingForCont() && amount) {
+            pendingBody.assign(data, data + amount);
+            return;
+        }
         // Header reads are capped by ring capacity, leaving room for body bytes.
         if (amount > input.free()) {
             failStream("HTTP body exceeded input capacity");
             return;
         }
+        bodyReceived += amount;
         if (!cachedRun) {
             try {
-                input.push(b + offset, amount);
+                amount = icy.strip(data, amount, [this](const Bytes &block) { send("META", block); });
+                if (icy.incomplete())
+                    httpDeadline = jiffies() + 15000;
+                input.push(data, amount);
             } catch (const std::exception &e) {
                 failStream(e.what());
                 return;
             }
         }
         received += amount;
-        bodyReceived += amount;
         if (bodyReceived == contentLength)
             eof();
     }
@@ -1182,7 +1208,7 @@ struct Player::Impl {
         } else {
             if (backoff != 100)
                 check(connectDeadline);
-            if (httpConnecting)
+            if (httpConnecting || (http.fd >= 0 && icy.incomplete() && input.free()))
                 check(httpDeadline);
             if (paused && wake)
                 check(wake);
@@ -1201,9 +1227,9 @@ struct Player::Impl {
         return timeout;
     }
     void waitForWork(int timeout) {
-        const short httpEvents = httpConnecting || !request.empty() ? POLLOUT
-                                 : (!haveHeaders || input.free())   ? POLLIN
-                                                                    : 0;
+        const short httpEvents = httpConnecting || !request.empty()                      ? POLLOUT
+                                 : (!waitingForCont() && (!haveHeaders || input.free())) ? POLLIN
+                                                                                         : 0;
         std::array<pollfd, 4> pollers{{
             {control.fd, short(POLLIN | (controlConnecting || !outbound.empty() ? POLLOUT : 0)), 0},
             {httpEvents ? http.fd : -1, httpEvents, 0},
