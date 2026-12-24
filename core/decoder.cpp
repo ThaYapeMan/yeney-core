@@ -566,16 +566,23 @@ class Mp3Worker : public Worker {
                 continue;
             }
             bool tag = false;
-            if (first && frames) {
+            // LMS can prepend the original Xing frame to a finite queue
+            // restart. A missing origin callback keeps ordinary stream rules.
+            const bool restart = first && cfg.finitePcmContainers && cfg.mp3FromStart && !cfg.mp3FromStart();
+            // A byte landing between frames makes minimp3 skip the prefix
+            // while synchronizing. Still read its padding, keeping the PCM
+            // of the frame minimp3 actually decoded.
+            const bool skipped = restart && info.frame_offset >= 4 && hdr_valid(pending.data());
+            if (first && (frames || skipped)) {
                 first = false;
-                size_t h = info.frame_offset;
+                size_t h = skipped ? 0 : info.frame_offset;
                 auto *p = pending.data() + h;
-                size_t size = info.frame_bytes - h;
+                size_t size = skipped ? info.frame_offset : info.frame_bytes - h;
                 bool mpeg1 = (p[1] & 24) == 24;
                 bool mono = (p[3] & 192) == 192;
                 size_t at = 4 + ((p[1] & 1) ? 0 : 2) + (mpeg1 ? (mono ? 17 : 32) : (mono ? 9 : 17));
                 if (at + 8 <= size && (!std::memcmp(p + at, "Xing", 4) || !std::memcmp(p + at, "Info", 4))) {
-                    tag = true;
+                    tag = !skipped;
                     uint32_t flags = be32(p + at + 4);
                     size_t pos = at + 8;
                     uint32_t count = 0;
@@ -590,9 +597,10 @@ class Mp3Worker : public Worker {
                     if (pos + 24 <= size && p[pos]) {
                         unsigned delay = (unsigned(p[pos + 21]) << 4) | (p[pos + 22] >> 4);
                         unsigned padding = ((p[pos + 22] & 15) << 8) | p[pos + 23];
-                        begin = delay + 529;
+                        // Only the file end belongs to both the full track and its suffix.
+                        begin = restart ? 0 : delay + 529;
                         tailPadding = padding > 529 ? padding - 529 : 0;
-                        if (count) {
+                        if (count && !restart) {
                             uint64_t total = uint64_t(count) * (mpeg1 ? 1152 : 576);
                             if (begin + tailPadding > total)
                                 throw std::runtime_error("invalid MP3 gapless range");

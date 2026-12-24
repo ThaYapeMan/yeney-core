@@ -10,6 +10,8 @@ int main(int argc, char **argv) {
     const std::string mode = argv[1];
     yeney::DecoderConfig config;
     config.codec = 'm';
+    // Match a finite queue stream restarted by LMS.
+    config.finitePcmContainers = mode == "lms-seek";
 #ifdef YENEY_MP3_ORIGIN_API
     config.mp3FromStart = [mode] { return mode == "from-start"; };
 #endif
@@ -32,6 +34,8 @@ int main(int argc, char **argv) {
         if (!n)
             std::this_thread::yield();
     }
+    if (!decoder->error().empty())
+        std::cerr << decoder->error() << '\n';
     uint64_t origin = 0;
     const uint64_t known = decoder->sourceStart(origin);
     auto exact = decoder->exactFrames();

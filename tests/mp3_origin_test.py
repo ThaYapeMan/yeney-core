@@ -20,11 +20,13 @@ no_lame=bytearray(data);no_lame[pos:pos+9]=bytes(9)
 start=0
 if data[:3]==b'ID3':start=10+sum(data[6+i]<<(7*(3-i)) for i in range(4))
 # Remove whole MPEG-1 layer-III frames to model an actual seek suffix.
-for _ in range(3):
+first=start
+for i in range(3):
  header=data[start:start+4];assert header[0]==255 and header[1]&224==224
  bitrate=[0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0][header[2]>>4]*1000
  rate=[44100,48000,32000][(header[2]>>2)&3]
  start+=144*bitrate//rate+((header[2]>>1)&1)
+ if i==0:second=start
 cases=[('lame-from-start',data,'from-start',True,expected),('seek-with-original-header',data,'seek',False,None),('seek-suffix',data[start:],'seek',False,None),('endless',data*4,'endless',False,None),('no-lame-info',bytes(no_lame),'from-start',False,None),('no-xing',plain.read_bytes(),'from-start',False,None)]
 records={};failures=[]
 baseline=json.loads(pathlib.Path(os.environ['YENEY_MP3_ORIGIN_BASELINE']).read_text()) if os.environ.get('YENEY_MP3_ORIGIN_BASELINE') else {}
@@ -42,4 +44,17 @@ for label,body,mode,known,exact in cases:
 if os.environ.get('YENEY_MP3_ORIGIN_REPORT'):pathlib.Path(os.environ['YENEY_MP3_ORIGIN_REPORT']).write_text(json.dumps(records,indent=2))
 assert not failures,failures
 print(f'PASS C4 LAME delay={delay} padding={padding} content_frames={expected}; seek/no-header/endless unknown',flush=True)
+# LMS prepends the first MPEG frame to the seek suffix. A tag without
+# encoder metadata supplies the same decoder state without trimming PCM.
+def restarted(body):
+ output=subprocess.check_output([os.environ.get('YENEY_MP3_ORIGIN_BINARY',str(ROOT/'mp3-origin-test')),'lms-seek'],input=body)
+ known,origin,frames,exact,error=struct.unpack_from('<QQQQQ',output)
+ assert not error and not known and exact==2**64-1 and frames*8==len(output)-40
+ return output[40:]
+for offset in (start, start+1):
+ suffix=data[offset:]
+ reference=restarted(bytes(no_lame[first:second])+suffix)
+ actual=restarted(data[first:second]+suffix)
+ assert len(reference)>padding*8 and actual==reference[:len(reference)-(padding-529)*8]
+ print('PASS LMS MP3 restart',offset,'frames',len(actual)//8,'tail',padding-529)
 work.cleanup()
