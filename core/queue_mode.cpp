@@ -282,9 +282,11 @@ void QueueMode::configureDecoder(Track &t, DecoderConfig &c) {
     if (sink.decodeAhead()) {
         const auto id = t.descriptor.occurrence;
         auto *config = &cfg;
-        c.flacLog = [config, id](const std::string &text) {
+        // The worker shares this diagnostic channel for queue length repairs.
+        c.flacLog = [config, id, mp3 = c.codec == 'm'](const std::string &text) {
             if (config->log)
-                config->log("queue FLAC occurrence=" + std::to_string(id) + " " + text);
+                config->log((mp3 ? "queue MP3 occurrence=" : "queue FLAC occurrence=") + std::to_string(id) +
+                            " " + text);
         };
         if (cfg.flacSourceInfo)
             c.flacSourceInfo = [config, id](std::optional<FlacSourceInfo> info) {

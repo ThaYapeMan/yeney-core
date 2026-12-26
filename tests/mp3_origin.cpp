@@ -11,9 +11,11 @@ int main(int argc, char **argv) {
     yeney::DecoderConfig config;
     config.codec = 'm';
     // Match a finite queue stream restarted by LMS.
-    config.finitePcmContainers = mode == "lms-seek";
+    config.finitePcmContainers = mode == "lms-seek" || mode == "queue-start";
+    // Keep diagnostics separate from the binary PCM and count header.
+    config.flacLog = [](const std::string &line) { std::cerr << line << '\n'; };
 #ifdef YENEY_MP3_ORIGIN_API
-    config.mp3FromStart = [mode] { return mode == "from-start"; };
+    config.mp3FromStart = [mode] { return mode == "from-start" || mode == "queue-start"; };
 #endif
     yeney::Bytes bytes((std::istreambuf_iterator<char>(std::cin)), {});
     auto decoder = yeney::makeDecoder(config);

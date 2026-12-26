@@ -58,3 +58,36 @@ for offset in (start, start+1):
  assert len(reference)>padding*8 and actual==reference[:len(reference)-(padding-529)*8]
  print('PASS LMS MP3 restart',offset,'frames',len(actual)//8,'tail',padding-529)
 work.cleanup()
+
+
+def short_files():
+    # Keep every packet intact. Only the length promise is wrong. Compare
+    # against every decodable sample after the encoder and decoder delay.
+    binary = os.environ.get('YENEY_MP3_ORIGIN_BINARY', str(ROOT/'mp3-origin-test'))
+    untrimmed = subprocess.check_output([binary, 'from-start'], input=no_lame)[40:]
+    audio = untrimmed[(delay + 529) * 8:]
+    failures = []
+    for missing in (3 * 1152, 2 * 44100):
+        body = bytearray(data)
+        extra = (missing + 1151) // 1152
+        struct.pack_into('>I', body, mark + 8, count + extra)
+        # LAME counts the decoder delay inside the ending padding.
+        tail = 529 + extra * 1152 - missing
+        body[pos+22] = (body[pos+22] & 240) | (tail >> 8)
+        body[pos+23] = tail & 255
+        run = subprocess.run([binary, 'queue-start'], input=body, capture_output=True, check=True)
+        known, origin, frames, exact, error = struct.unpack_from('<QQQQQ', run.stdout)
+        actual = len(audio) // 8
+        promised = actual + missing
+        line = run.stderr.decode().strip()
+        print('MP3 short', missing, line, flush=True)
+        if error:
+            failures.append(line)
+            continue
+        assert (known, origin, frames, exact) == (1, 0, promised, promised)
+        assert run.stdout[40:] == audio + bytes(missing * 8)
+        assert line == f'Xing short promised={promised} actual={actual} silence={missing}'
+    assert not failures, failures
+
+
+short_files()

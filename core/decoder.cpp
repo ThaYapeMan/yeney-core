@@ -636,10 +636,26 @@ class Mp3Worker : public Worker {
             }
             pending.erase(pending.begin(), pending.begin() + info.frame_bytes);
         }
+        finishAudio(hadAudio, decoded, begin, end);
+    }
+
+    // Only the original finite queue file made an exact promise. Complete
+    // that promise at clean EOF without altering any decoded sample.
+    void finishAudio(bool hadAudio, uint64_t decoded, uint64_t begin, uint64_t end) {
         if (!hadAudio)
             throw std::runtime_error("MP3: no audio frames");
-        if (end != UINT64_MAX && decoded < end)
+        if (end == UINT64_MAX || decoded >= end)
+            return;
+        const auto promised = exactFrames();
+        if (!cfg.finitePcmContainers || !promised)
             throw std::runtime_error("MP3 ends before Xing sample count");
+        const auto actual = decoded > begin ? decoded - begin : 0;
+        const auto missing = *promised - actual;
+        if (cfg.flacLog)
+            cfg.flacLog("Xing short promised=" + std::to_string(*promised) +
+                        " actual=" + std::to_string(actual) + " silence=" + std::to_string(missing));
+        for (uint64_t i = 0; i < missing; ++i)
+            emit(Frame{});
     }
 
 public:
