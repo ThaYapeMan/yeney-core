@@ -67,8 +67,12 @@ def short_files():
     untrimmed = subprocess.check_output([binary, 'from-start'], input=no_lame)[40:]
     audio = untrimmed[(delay + 529) * 8:]
     failures = []
-    for missing in (3 * 1152, 2 * 44100):
+    # An unfamiliar encoder still supplies the trim range. It cannot
+    # certify a seek origin, even after the queue receives the full tail.
+    for missing, trusted in ((3456, True), (88200, True), (3456, False), (88200, False)):
         body = bytearray(data)
+        if not trusted:
+            body[pos:pos+4] = b'Test'
         extra = (missing + 1151) // 1152
         struct.pack_into('>I', body, mark + 8, count + extra)
         # LAME counts the decoder delay inside the ending padding.
@@ -80,11 +84,13 @@ def short_files():
         actual = len(audio) // 8
         promised = actual + missing
         line = run.stderr.decode().strip()
-        print('MP3 short', missing, line, flush=True)
+        print('MP3 short', missing, trusted, line, flush=True)
         if error:
             failures.append(line)
             continue
-        assert (known, origin, frames, exact) == (1, 0, promised, promised)
+        assert known == trusted and frames == promised
+        assert exact == (promised if trusted else 2**64 - 1)
+        assert not known or origin == 0
         assert run.stdout[40:] == audio + bytes(missing * 8)
         assert line == f'Xing short promised={promised} actual={actual} silence={missing}'
     assert not failures, failures
