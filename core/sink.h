@@ -85,6 +85,9 @@ public:
     virtual bool takeAudibleStart(AudibleStart &) { return false; }
     // Opt-in remote queue clock/state. Defaults preserve existing stream sinks.
     virtual bool speakerDriven() const { return false; }
+    // A renderer can confirm a new row before its clock starts. LMS must
+    // see zero throughout that hold so it does not interpolate between ticks.
+    virtual bool holdElapsedZero() const { return false; }
     // Optional serialized remote-control owner. Return true only when the host
     // consumes this command. No status acknowledgement is fabricated by core;
     // speaker evidence remains authoritative. s may be consumed for cache reuse.

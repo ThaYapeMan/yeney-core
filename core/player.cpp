@@ -207,6 +207,15 @@ struct Player::Impl {
         return trackElapsedMs(sink.audibleFrames(), audible->first, audible->end, audible->skipped,
                               audible->format.rate);
     }
+    // LMS interpolates only after a nonzero report. A held queue start
+    // needs a real zero until the speaker releases its clock.
+    bool seedInterpolation(const std::string &event) const {
+        if (!playing || paused || !audible || (event != "STMs" && event != "STMt"))
+            return false;
+        if (queue.remoteClock())
+            return !sink.holdElapsedZero();
+        return cfg.startOnSubmit && audible->gapless;
+    }
     uint32_t stat(const std::string &event, uint32_t stamp = 0,
                   std::optional<uint32_t> reading = std::nullopt) {
         Status s;
@@ -221,11 +230,7 @@ struct Player::Impl {
         if (fetching && fetching->decoder)
             s.outputFull += fetching->decoder->outputBuffered() * sizeof(Frame);
         s.elapsed = elapsed();
-        // LMS returns early before interpolation when both elapsed fields are
-        // zero. A network sink has already announced this audible gapless
-        // boundary; keep interpolation seeded through immediate timer reports.
-        if (((cfg.startOnSubmit && audible && audible->gapless) || queue.remoteClock()) && playing &&
-            !paused && audible && (event == "STMs" || event == "STMt") && !s.elapsed)
+        if (!s.elapsed && seedInterpolation(event))
             s.elapsed = 1;
         auto b = statusPacket(event, s, stamp);
         outbound.insert(outbound.end(), b.begin(), b.end());

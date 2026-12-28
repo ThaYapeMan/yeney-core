@@ -59,6 +59,8 @@ public:
     uint32_t maxSampleRate() const override { return modes && playbackGeneration() == 1 ? 192000 : 48000; }
     bool decodeAhead() const override { return !modes || generation == 1; }
     bool speakerDriven() const override { return !modes || generation == 1; }
+    // Exercise a renderer that has selected the row but is still buffering.
+    bool holdElapsedZero() const override { return std::getenv("YENEY_TEST_HOLD_ZERO") != nullptr; }
     bool queueCommand(char c, uint32_t) override {
         if (std::getenv("YENEY_TEST_HOST_CONTROL") && (c == 'u' || c == 'p' || c == 'q'))
             return true;

@@ -114,3 +114,32 @@ with tempfile.TemporaryDirectory(prefix='yeney-deferred-start-') as folder:
         print('PASS deferred queue start: host readiness resumes original request once; no CLI/server resend, early stream output or extra HELO')
     finally:
         proc.send_signal(signal.SIGTERM);proc.wait(3);lms.close();source.close()
+
+# Seed ordinary remote clocks as before, but never start LMS interpolation
+# while the renderer explicitly holds the beginning of a selected row.
+for held in (False, True):
+    with tempfile.TemporaryDirectory(prefix='yeney-zero-') as folder:
+        path = Path(folder)/'speaker'
+        lms = LMS()
+        source = HTTP(struct.pack('<hh', 100, -100)*8000*5)
+        env = dict(os.environ)
+        if held:
+            env['YENEY_TEST_HOLD_ZERO'] = '1'
+        proc = subprocess.Popen([str(ROOT/'test-speaker'), str(lms.listener.getsockname()[1]), str(path)],
+                                env=env, stdout=subprocess.DEVNULL)
+        try:
+            lms.accept()
+            lms.strm('s', source, rate=8000)
+            lms.wait('DSCO')
+            path.write_text('1 0 r\n')
+            start = lms.wait('STMs')
+            assert start['elapsed'] == lms.timer()['elapsed'] == int(not held), start
+            path.write_text('2 100 r\n')
+            time.sleep(.05)
+            assert lms.timer()['elapsed'] == 100
+            print('PASS queue zero interpolation held=', held)
+        finally:
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(3)
+            lms.close()
+            source.close()
